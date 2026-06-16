@@ -1,0 +1,51 @@
+# Optional test-emitter overlay. Run ON TOP of the main compose file to fire
+# synthetic OTLP logs/metrics/traces at the collector and confirm the whole
+# pipeline lights up end-to-end BEFORE you wire in real tools.
+#
+# Usage (one-shot burst):
+#   docker compose -f docker-compose.yml -f docker-compose.testgen.yml run --rm gen-logs
+#   docker compose -f docker-compose.yml -f docker-compose.testgen.yml run --rm gen-metrics
+#   docker compose -f docker-compose.yml -f docker-compose.testgen.yml run --rm gen-traces
+#
+# Then check:
+#   - OpenObserve UI (http://localhost:5080) for logs/metrics/traces
+#   - VictoriaLogs  (http://localhost:9428/select/vmui) for the logs
+#   - VictoriaMetrics (http://localhost:8428/vmui) for the metrics
+#
+# telemetrygen is the OpenTelemetry project's own load generator.
+
+name: obs-spike
+
+services:
+  gen-logs:
+    image: ghcr.io/open-telemetry/opentelemetry-collector-contrib/telemetrygen:latest
+    network_mode: "service:otel-collector"   # share the collector's network namespace
+    command:
+      - logs
+      - --otlp-endpoint=localhost:4317
+      - --otlp-insecure
+      - --logs=200            # send 200 log records then exit
+      - --rate=20             # ~20/sec so you can watch them arrive
+    restart: "no"
+
+  gen-metrics:
+    image: ghcr.io/open-telemetry/opentelemetry-collector-contrib/telemetrygen:latest
+    network_mode: "service:otel-collector"
+    command:
+      - metrics
+      - --otlp-endpoint=localhost:4317
+      - --otlp-insecure
+      - --metrics=200
+      - --rate=20
+    restart: "no"
+
+  gen-traces:
+    image: ghcr.io/open-telemetry/opentelemetry-collector-contrib/telemetrygen:latest
+    network_mode: "service:otel-collector"
+    command:
+      - traces
+      - --otlp-endpoint=localhost:4317
+      - --otlp-insecure
+      - --traces=200
+      - --rate=20
+    restart: "no"

@@ -1,0 +1,169 @@
+# OTel Collector config for the side-by-side spike.
+#
+# Flow:
+#   - Your internal tools push OTLP (gRPC :4317 / HTTP :4318) into this collector.
+#   - Logs   -> fanned out to BOTH OpenObserve and VictoriaLogs (identical data).
+#   - Metrics-> fanned out to BOTH OpenObserve and VictoriaMetrics.
+#   - The collector ALSO scrapes each backend's own /metrics and cross-routes
+#     them, so each tool is observed by the other (cross-monitoring).
+#
+# Endpoint paths below were verified current as of 2026-06 (see README).
+
+receivers:
+  # Ingest from your apps/tools.
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+  # Cross-monitoring: scrape each backend's self-metrics endpoint.
+  # These are the operational metrics (ingest rate, disk, errors) you'll watch.
+  prometheus/self:
+    config:
+      scrape_configs:
+        - job_name: openobserve
+          scrape_interval: 15s
+          static_configs:
+            - targets: ["openobserve:5080"]
+          metrics_path: /metrics      # verified; requires ZO_PROMETHEUS_ENABLED=true (set in compose)
+        - job_name: victorialogs
+          scrape_interval: 15s
+          static_configs:
+            - targets: ["victorialogs:9428"]
+          metrics_path: /metrics      # verified
+        - job_name: victoriametrics
+          scrape_interval: 15s
+          static_configs:
+            - targets: ["victoriametrics:8428"]
+          metrics_path: /metrics      # verified
+        - job_name: otel-collector-self
+          scrape_interval: 15s
+          static_configs:
+            - targets: ["localhost:8888"]   # collector's own telemetry
+
+        # ----- OPT-IN: label-based auto-discovery (no per-project config edit) -----
+        # Uncomment to auto-scrape any container labeled `prometheus.scrape=true`.
+        # Onboarding a new project then = add the label; discovered targets hot-reload
+        # WITHOUT restarting the collector. REQUIRES mounting the Docker socket into
+        # this collector — see the matching commented volume in docker-compose.yml.
+        # Security note: the socket grants broad Docker API access; only mount it if
+        # you're comfortable with that on this host.
+        # - job_name: docker-autodiscover
+        #   docker_sd_configs:
+        #     - host: unix:///var/run/docker.sock
+        #   relabel_configs:
+        #     # keep ONLY containers explicitly labeled  prometheus.scrape=true
+        #     - source_labels: [__meta_docker_container_label_prometheus_scrape]
+        #       regex: "true"
+        #       action: keep
+        #     # optional: container picks its metrics port via label  prometheus.port=9100
+        #     - source_labels: [__meta_docker_container_label_prometheus_port]
+        #       regex: "(.+)"
+        #       target_label: __tmp_port
+        #     - source_labels: [__address__, __tmp_port]
+        #       separator: ":"
+        #       regex: "([^:]+):\\d*:(\\d+)"
+        #       replacement: "$1:$2"
+        #       target_label: __address__
+        #     # optional: custom metrics path via label  prometheus.path=/metrics
+        #     - source_labels: [__meta_docker_container_label_prometheus_path]
+        #       regex: "(.+)"
+        #       target_label: __metrics_path__
+        #   # NOTE: docker_sd emits one target per exposed port; the port/network
+        #   # relabels above may need tuning for your containers. Test with one first.
+
+processors:
+  # Guards the collector against OOM under a telemetry burst. MUST be first in
+  # every pipeline. Sized for the 768m container limit in compose.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 600
+    spike_limit_mib: 150
+
+  batch:
+    timeout: 5s
+    send_batch_size: 1024
+
+  # ---- PII / sensitive-field redaction happens HERE, before anything leaves ----
+  # This is the central control point we discussed. Uncomment & adapt to strip
+  # fields before they reach either backend. Critical if any prod data flows in.
+  #
+  # attributes/redact:
+  #   actions:
+  #     - key: password
+  #       action: delete
+  #     - key: authorization
+  #       action: delete
+  #     - key: email
+  #       action: hash
+
+exporters:
+  # --- OpenObserve (OTLP/HTTP). Base endpoint = /api/<org>; default org is `default`.
+  # The collector appends /v1/logs, /v1/metrics, /v1/traces itself. NO trailing slash.
+  otlphttp/openobserve:
+    endpoint: http://openobserve:5080/api/default
+    headers:
+      # Basic base64("email:password"). Matches the root creds in compose.
+      # Regenerate if you change them:  echo -n 'email:password' | base64
+      Authorization: "Basic YWRtaW5AZXhhbXBsZS5jb206Q2hhbmdlTWUxMjMh"
+
+  # --- VictoriaLogs via OTLP (verified path). Set stream fields so logs aren't
+  # collapsed into one default stream — materially better query ergonomics.
+  otlphttp/victorialogs:
+    logs_endpoint: http://victorialogs:9428/insert/opentelemetry/v1/logs
+    headers:
+      VL-Stream-Fields: "service.name,severity"
+
+  # --- VictoriaMetrics via Prometheus remote-write (its most battle-tested path).
+  # Alternative: native OTLP at http://victoriametrics:8428/opentelemetry/v1/metrics
+  prometheusremotewrite/victoriametrics:
+    endpoint: http://victoriametrics:8428/api/v1/write
+
+  # --- Trace A/B targets. Uncomment BOTH (and the 3-way pipeline below) when
+  # running `--profile traces`, which starts VictoriaTraces + Tempo. Left commented
+  # so the default `up` doesn't spam connection errors for absent containers.
+  # otlphttp/victoriatraces:
+  #   traces_endpoint: http://victoriatraces:10428/insert/opentelemetry/v1/traces
+  # otlp/tempo:                      # native OTLP/gRPC; Tempo's distributor listens on :4317
+  #   endpoint: tempo:4317
+  #   tls:
+  #     insecure: true               # plaintext in-cluster (schemeless endpoint)
+
+  # Debug: print to collector logs so you can confirm data is flowing.
+  debug:
+    verbosity: normal
+
+service:
+  telemetry:
+    metrics:
+      # Collector's own metrics on :8888 (scraped by prometheus/self above).
+      # Newer collectors use this `readers` schema, not the old `address:` field.
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 0.0.0.0
+                port: 8888
+  pipelines:
+    # Your tools' logs -> both log-capable backends.
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]   # add attributes/redact between them once configured
+      exporters: [otlphttp/openobserve, otlphttp/victorialogs, debug]
+
+    # Your tools' metrics + all self/cross-monitoring metrics -> both metric backends.
+    metrics:
+      receivers: [otlp, prometheus/self]
+      processors: [memory_limiter, batch]
+      exporters: [otlphttp/openobserve, prometheusremotewrite/victoriametrics]
+
+    # Traces -> OpenObserve by default. For the 3-way A/B, uncomment the two
+    # exporters above and swap the exporters line for the 3-way one below.
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlphttp/openobserve]
+      # 3-way fan-out (with `--profile traces`):
+      # exporters: [otlphttp/openobserve, otlphttp/victoriatraces, otlp/tempo]

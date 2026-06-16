@@ -1,0 +1,29 @@
+# Minimal Grafana Tempo 3.0 config — monolithic (-target=all), LOCAL disk, no S3/Kafka.
+# For the trace A/B vs VictoriaTraces. Verified against Tempo 3.0 docs (2026-06).
+# Tempo 3.0 is a breaking change vs 2.x: no ingester/compactor/metrics_generator_client
+# blocks in monolithic mode; block + WAL config live only under storage.trace.*.
+
+stream_over_http_enabled: true   # enables TraceQL streaming for the Grafana Tempo datasource
+
+server:
+  http_listen_port: 3200         # Tempo query API (Grafana datasource: http://tempo:3200)
+
+distributor:
+  receivers:
+    otlp:                        # Tempo ingests native OTLP — the collector exports here
+      protocols:
+        grpc:
+          endpoint: "0.0.0.0:4317"
+        http:
+          endpoint: "0.0.0.0:4318"
+
+storage:
+  trace:
+    backend: local               # local filesystem; NO object storage (laptop spike)
+    wal:
+      path: /var/tempo/wal
+    local:
+      path: /var/tempo/blocks
+
+usage_report:
+  reporting_enabled: false       # don't phone home

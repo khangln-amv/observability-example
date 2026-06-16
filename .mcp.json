@@ -1,0 +1,27 @@
+{
+  "//": "MCP servers for the obs-spike. Run `claude mcp list` to confirm they connect.",
+  "//endpoints": "host.docker.internal reaches the published ports from inside the MCP containers (Docker Desktop, Mac+Windows). If Claude Code runs on a DIFFERENT machine than the stack, swap in the host's LAN IP or the Cloudflare hostname.",
+  "mcpServers": {
+    "victoriametrics": {
+      "command": "docker",
+      "args": [
+        "run", "-i", "--rm",
+        "-e", "VM_INSTANCE_ENTRYPOINT=http://host.docker.internal:8428",
+        "-e", "VM_INSTANCE_TYPE=single",
+        "ghcr.io/victoriametrics/mcp-victoriametrics"
+      ]
+    },
+    "victorialogs": {
+      "command": "docker",
+      "args": [
+        "run", "-i", "--rm",
+        "-e", "VL_INSTANCE_ENTRYPOINT=http://host.docker.internal:9428",
+        "ghcr.io/victoriametrics/mcp-victorialogs"
+      ]
+    },
+    "docker": {
+      "command": "uvx",
+      "args": ["mcp-server-docker"]
+    }
+  }
+}

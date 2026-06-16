@@ -1,0 +1,25 @@
+# Grafana DASHBOARD provisioning — OPT-IN (inert as written).
+#
+# As-is this file declares NO providers, so Grafana loads no dashboards from disk
+# and you keep building them in the UI (saved in the grafana-data volume).
+#
+# To make dashboards version-controlled + reproducible (survive `down -v`):
+#   1. Uncomment the `providers:` block below.
+#   2. Restart Grafana:  docker compose --profile grafana up -d --force-recreate grafana
+#   3. Drop dashboard JSON files into ./grafana/provisioning/dashboards/json/
+#      (a starter `stack-health.json` is already there). Export from the UI
+#      (Dashboard → Share → Export → Save to file) to add more.
+# Provisioned dashboards are read-only in the UI (edit the JSON instead).
+
+apiVersion: 1
+
+# providers:
+#   - name: obs-spike
+#     orgId: 1
+#     type: file
+#     disableDeletion: false
+#     allowUiUpdates: false
+#     updateIntervalSeconds: 30
+#     options:
+#       path: /etc/grafana/provisioning/dashboards/json
+#       foldersFromFilesStructure: false

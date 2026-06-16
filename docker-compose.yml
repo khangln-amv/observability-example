@@ -1,0 +1,238 @@
+# Observability learning spike: OpenObserve + Victoria stack side by side.
+# One OTel Collector fans identical telemetry out to BOTH backends so you can
+# compare disk, compression, query ergonomics, and resource use on real data.
+#
+# This is a LEARNING SPIKE, not a production setup. Retention is short,
+# everything runs on one host, auth is minimal. Do not point sensitive
+# production data at this without redacting first (see collector config).
+#
+# Image tags are PINNED (verified current as of 2026-06). Bump deliberately.
+# Memory limits under `deploy.resources.limits` ARE honored by Docker Compose v2
+# (`docker compose up`), which is what Docker Desktop ships — no swarm needed.
+
+name: obs-spike
+
+services:
+  # ---------------------------------------------------------------------------
+  # OpenObserve — single-binary all-in-one (logs, metrics, traces), SQL queries.
+  # UI at http://localhost:5080
+  # ---------------------------------------------------------------------------
+  openobserve:
+    image: public.ecr.aws/zinclabs/openobserve:v0.90.3   # OSS image; `zinclabs` namespace is still correct
+    container_name: openobserve
+    restart: unless-stopped
+    environment:
+      # Initial root user — change these. This is how you log into the UI.
+      ZO_ROOT_USER_EMAIL: "admin@example.com"
+      ZO_ROOT_USER_PASSWORD: "ChangeMe123!"
+      ZO_DATA_DIR: "/data"
+      # REQUIRED for the collector to scrape OO's /metrics (off by default).
+      ZO_PROMETHEUS_ENABLED: "true"
+      # OO grabs ~50% of available RAM for cache by default. Cap it so it
+      # respects the 4g container limit below. Value is in MB.
+      ZO_MEMORY_CACHE_MAX_SIZE: "2048"
+      # --- Cloudflare R2 / S3 object store (OPTIONAL — see README "Storage").
+      # Leave commented for the FAIR storage comparison (local disk vs VictoriaLogs).
+      # ZO_LOCAL_MODE: "true"
+      # ZO_LOCAL_MODE_STORAGE: "s3"
+      # ZO_S3_PROVIDER: "s3"
+      # ZO_S3_SERVER_URL: "https://<ACCOUNT_ID>.r2.cloudflarestorage.com"
+      # ZO_S3_REGION_NAME: "auto"
+      # ZO_S3_BUCKET_NAME: "obs-spike"
+      # ZO_S3_ACCESS_KEY: "${R2_ACCESS_KEY}"
+      # ZO_S3_SECRET_KEY: "${R2_SECRET_KEY}"
+      # ZO_S3_FEATURE_FORCE_HOSTED_STYLE: "false"   # R2 wants path-style; keep false
+    ports:
+      - "5080:5080"      # UI + OTLP/HTTP ingestion API
+    volumes:
+      - oo-data:/data
+    # OpenObserve is the heaviest of the three (docs recommend 8g; runs in less at
+    # low ingest). 4g + the cache cap above gives query headroom. That asymmetry vs
+    # the 2g Victoria caps is itself a finding — see docs/comparison.md. These are
+    # CAPS, not reservations: idle usage stays far lower. Tune to your WSL2 budget.
+    deploy:
+      resources:
+        limits:
+          memory: 4g
+
+  # ---------------------------------------------------------------------------
+  # VictoriaMetrics — metrics backend (also stores the cross-monitoring metrics).
+  # UI/API at http://localhost:8428/vmui
+  # ---------------------------------------------------------------------------
+  victoriametrics:
+    image: victoriametrics/victoria-metrics:v1.145.0
+    container_name: victoriametrics
+    restart: unless-stopped
+    command:
+      - "-storageDataPath=/vmdata"
+      - "-retentionPeriod=14d"               # TIME-based only; single-node VM has NO byte cap (see docs)
+      - "-selfScrapeInterval=10s"            # VM scrapes its own metrics
+      - "-memory.allowedBytes=1800MB"        # -memory.allowedPercent is vs HOST RAM, not the container cap — set bytes
+      - "-storage.minFreeDiskSpaceBytes=2GB" # SSD guard: switches to read-only before the disk fills (halts ingest, does NOT evict)
+      # VM also accepts native OTLP metrics at /opentelemetry/v1/metrics — the
+      # collector here uses Prometheus remote-write (/api/v1/write), VM's most
+      # battle-tested path. Switch in config.yaml if you want OTLP symmetry.
+    ports:
+      - "8428:8428"
+    volumes:
+      - vm-data:/vmdata
+    deploy:
+      resources:
+        limits:
+          memory: 2g
+
+  # ---------------------------------------------------------------------------
+  # VictoriaLogs — logs backend (the direct OpenObserve comparison).
+  # UI at http://localhost:9428/select/vmui   API at :9428
+  # ---------------------------------------------------------------------------
+  victorialogs:
+    image: victoriametrics/victoria-logs:v1.50.0
+    container_name: victorialogs
+    restart: unless-stopped
+    command:
+      - "-storageDataPath=/vldata"
+      - "-retentionPeriod=14d"
+      - "-memory.allowedBytes=1800MB"
+      - "-storage.minFreeDiskSpaceBytes=2GB"
+      - "-retention.maxDiskSpaceUsageBytes=10GB"   # hard BYTE cap (VL-only feature); raise/lower to bound SSD use
+    ports:
+      - "9428:9428"
+    volumes:
+      - vl-data:/vldata
+    deploy:
+      resources:
+        limits:
+          memory: 2g
+
+  # ---------------------------------------------------------------------------
+  # OTel Collector (Contrib) — the fan-out hub. Receives once, exports to both.
+  # ---------------------------------------------------------------------------
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.154.0   # verified current; bump from github.com/open-telemetry/opentelemetry-collector-releases
+    container_name: otel-collector
+    restart: unless-stopped
+    command: ["--config=/etc/otel/config.yaml"]
+    volumes:
+      - ./config.yaml:/etc/otel/config.yaml:ro
+      # OPT-IN: needed ONLY for the `docker-autodiscover` scrape job in config.yaml.
+      # Grants this collector read access to the Docker API (broad privilege) —
+      # mount only if you're comfortable with that on this host.
+      # - /var/run/docker.sock:/var/run/docker.sock:ro
+    ports:
+      - "4317:4317"      # OTLP/gRPC  — point your internal tools here (LAN/local only; gRPC can't go over a public CF tunnel)
+      - "4318:4318"      # OTLP/HTTP
+    deploy:
+      resources:
+        limits:
+          memory: 768m
+    depends_on:
+      - openobserve
+      - victorialogs
+      - victoriametrics
+
+  # ---------------------------------------------------------------------------
+  # VictoriaTraces (OPTIONAL) — Victoria's tracing backend, for a head-to-head
+  # trace comparison vs OpenObserve. PRE-1.0 (v0.9.x) and self-described "work in
+  # progress" — on-disk format/API may break across versions. Fine to demo, NOT a
+  # safe long-term trace store yet. See docs/victoriatraces.md.
+  # Enable with:  docker compose --profile traces up -d
+  # Then uncomment the victoriatraces trace exporter in config.yaml.
+  # UI at http://localhost:10428/select/vmui
+  # ---------------------------------------------------------------------------
+  victoriatraces:
+    image: victoriametrics/victoria-traces:v0.9.2
+    container_name: victoriatraces
+    restart: unless-stopped
+    profiles: ["traces"]
+    command:
+      - "-storageDataPath=/vtdata"
+      - "-retentionPeriod=14d"
+      - "-memory.allowedBytes=900MB"
+      - "-storage.minFreeDiskSpaceBytes=2GB"
+    ports:
+      - "10428:10428"
+    volumes:
+      - vt-data:/vtdata
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+
+  # ---------------------------------------------------------------------------
+  # Grafana Tempo (OPTIONAL) — the mature, object-storage-native trace backend, here
+  # in monolithic mode on LOCAL disk for an A/B vs VictoriaTraces. Same `traces`
+  # profile, so `--profile traces` brings up BOTH and the collector fans traces to
+  # OO + VictoriaTraces + Tempo. OTLP ports are NOT published (the collector reaches
+  # tempo:4317 over the compose network; host 4317/4318 belong to the collector).
+  # Enable with:  docker compose --profile traces up -d
+  # ---------------------------------------------------------------------------
+  tempo:
+    image: grafana/tempo:3.0.2
+    container_name: tempo
+    restart: unless-stopped
+    profiles: ["traces"]
+    command: ["-target=all", "-config.file=/etc/tempo/tempo.yaml"]
+    volumes:
+      - ./tempo/tempo.yaml:/etc/tempo/tempo.yaml:ro
+      - tempo-data:/var/tempo
+    ports:
+      - "3200:3200"      # Tempo HTTP API (Grafana datasource + direct curl)
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+
+  # ---------------------------------------------------------------------------
+  # Grafana (OPTIONAL) — a NEUTRAL single pane over all backends, so you compare
+  # query/dashboard ergonomics on common ground. Datasources are auto-provisioned
+  # (VM metrics, VL logs, VictoriaTraces via Jaeger, OO metrics via its Prom
+  # endpoint). OO logs/traces still live in OO's own UI (no Grafana datasource).
+  # Enable with:  docker compose --profile grafana up -d   (login admin/admin)
+  # See docs/operations.md "Grafana as a neutral viewer".
+  # ---------------------------------------------------------------------------
+  grafana:
+    image: grafana/grafana:latest   # pin to a current OSS tag for reproducibility
+    container_name: grafana
+    restart: unless-stopped
+    profiles: ["grafana"]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: "admin"
+      # Signed, catalog-installed datasource plugins for the Victoria stack:
+      GF_INSTALL_PLUGINS: "victoriametrics-metrics-datasource,victoriametrics-logs-datasource"
+    ports:
+      - "3000:3000"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+
+  # ---------------------------------------------------------------------------
+  # Cloudflare Tunnel (OPTIONAL) — remote access to the UIs without opening ports.
+  # Enable with:  docker compose --profile tunnel up -d
+  # Put TUNNEL_TOKEN in a .env file (see .env.example). Manage hostnames in the
+  # Cloudflare Zero Trust dashboard; origin URLs use the compose service names
+  # (e.g. http://openobserve:5080). See README "Remote access".
+  # ---------------------------------------------------------------------------
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: cloudflared
+    restart: unless-stopped
+    profiles: ["tunnel"]
+    command: tunnel --no-autoupdate run
+    environment:
+      - TUNNEL_TOKEN=${TUNNEL_TOKEN:-}
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+
+volumes:
+  oo-data:
+  vm-data:
+  vl-data:
+  vt-data:          # VictoriaTraces (traces profile)
+  tempo-data:       # Grafana Tempo (traces profile)
+  grafana-data:     # Grafana (grafana profile)

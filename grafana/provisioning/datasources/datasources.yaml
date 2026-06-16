@@ -1,0 +1,76 @@
+# Auto-provisioned Grafana datasources for the obs-spike comparison.
+# Loaded when you run:  docker compose --profile grafana up -d
+# URLs use compose service names (Grafana shares the obs-spike network).
+#
+# Coverage (verified 2026-06):
+#   - VictoriaMetrics  -> official VM datasource plugin (MetricsQL)
+#   - VictoriaLogs     -> official VL datasource plugin (LogsQL)
+#   - VictoriaTraces   -> Grafana's built-in Jaeger datasource (needs --profile traces)
+#   - OpenObserve      -> metrics only, via OO's Prometheus-compatible endpoint
+# NOTE: OpenObserve LOGS and TRACES have no clean Grafana datasource path — evaluate
+# those in OpenObserve's own UI (http://localhost:5080). This asymmetry is expected.
+
+apiVersion: 1
+
+datasources:
+  # ---- VictoriaMetrics (metrics) ----
+  - name: VictoriaMetrics
+    type: victoriametrics-metrics-datasource
+    access: proxy
+    url: http://victoriametrics:8428
+    isDefault: true
+    jsonData:
+      # Falls back cleanly to PromQL; MetricsQL is a superset.
+      timeInterval: 10s
+
+  # ---- VictoriaLogs (logs) ----
+  - name: VictoriaLogs
+    type: victoriametrics-logs-datasource
+    access: proxy
+    url: http://victorialogs:9428
+
+  # ==== TRACES (all need --profile traces) ===================================
+  # Switching between backends:
+  #   - Explore: use the datasource picker (works across ANY types — always reliable).
+  #   - Dashboard: a "Datasource" variable filters by ONE plugin type. So to switch
+  #     via a single dropdown, both must be the SAME type. The two `tempo`-type
+  #     entries below (Tempo + VictoriaTraces-Tempo) appear together in such a
+  #     dropdown; the Jaeger entry does not (different type).
+
+  # ---- Grafana Tempo (mature; native Tempo datasource) ----
+  - name: Tempo
+    type: tempo
+    uid: tempo
+    access: proxy
+    url: http://tempo:3200
+    jsonData:
+      streamingEnabled:
+        search: true
+
+  # ---- VictoriaTraces via its STABLE Jaeger-compatible API ----
+  - name: VictoriaTraces (Jaeger)
+    type: jaeger
+    uid: vt-jaeger
+    access: proxy
+    url: http://victoriatraces:10428/select/jaeger
+
+  # ---- VictoriaTraces via its EXPERIMENTAL Tempo-compatible API ----
+  # Same `tempo` type as the real Tempo above → both show up in one datasource
+  # variable, giving the single-dropdown VT<->Tempo switch. Experimental: some
+  # TraceQL syntax / Drilldown panels may not work. Use the Jaeger entry if it misbehaves.
+  - name: VictoriaTraces (Tempo)
+    type: tempo
+    uid: vt-tempo
+    access: proxy
+    url: http://victoriatraces:10428/select/tempo
+
+  # ---- OpenObserve metrics via its Prometheus-compatible read endpoint ----
+  # Basic-auth = the OO root creds. Update if you change them.
+  - name: OpenObserve-Metrics
+    type: prometheus
+    access: proxy
+    url: http://openobserve:5080/api/default/prometheus
+    basicAuth: true
+    basicAuthUser: admin@example.com
+    secureJsonData:
+      basicAuthPassword: "ChangeMe123!"
