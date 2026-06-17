@@ -246,6 +246,12 @@ longer run. Tells you immediately whether a laptop suffices for the real 6-month
 - Cross-monitoring here is **mutual**, not external: if the laptop sleeps/reboots,
   both go down together and neither records it. A real run wants one independent
   external heartbeat (dead-man's switch).
+- **Toggle cross-monitoring:** in `config.yaml`, the `metrics` pipeline `receivers:`
+  line controls it — `[otlp, prometheus/self]` = ON, `[otlp]` = OFF. Keep it ON for
+  backend health visibility; turn it OFF (or just scope your queries by
+  `service.name`) when measuring your app's storage / R2 ops / compression, since the
+  backends' own metrics otherwise inflate those numbers — worst at low volume,
+  negligible once real app data dominates.
 - **Traces:** default to OpenObserve only. VictoriaTraces now exists (`--profile
   traces`) but is **pre-1.0 / "work in progress"** — fine to demo, not a safe
   long-term store yet. See [`docs/victoriatraces.md`](docs/victoriatraces.md).

@@ -229,6 +229,65 @@ services:
         limits:
           memory: 256m
 
+  # ---------------------------------------------------------------------------
+  # Cloudflare QUICK Tunnel (OPTIONAL, NO domain/account/token) — an ALTERNATIVE
+  # to the named `cloudflared` service above. Quick tunnels need nothing set up,
+  # but each one = ONE random https://<words>.trycloudflare.com URL -> ONE service,
+  # so you run one container per exposed thing (hence three). The URL is EPHEMERAL:
+  # it changes on every restart/reconnect and can't be reserved — fine for a
+  # few-day test, useless for anything you configure permanently.
+  #
+  #   SWAP RULE: use EITHER the named `cloudflared` above OR these three, not both.
+  #   Because you run `--profile "*"`, uncommenting these AND leaving the named
+  #   service active starts both — comment out `cloudflared` (or clear TUNNEL_TOKEN)
+  #   when you switch to quick tunnels.
+  #
+  #   Enable:   docker compose --profile quicktunnel up -d
+  #   Find the URLs (printed once on connect):
+  #     docker compose logs cloudflared-oo-quick   | grep -i trycloudflare
+  #     docker compose logs cloudflared-graf-quick | grep -i trycloudflare
+  #     docker compose logs cloudflared-otlp-quick | grep -i trycloudflare
+  #
+  #   ⚠️ The collector tunnel exposes OTLP/HTTP (:4318) ONLY. OTLP/gRPC (:4317)
+  #   does NOT traverse any Cloudflare tunnel — point senders at the HTTPS URL and
+  #   let the SDK append /v1/traces|metrics|logs.
+  #   ⚠️ Quick tunnels can't sit behind Cloudflare Access, so these URLs are PUBLIC
+  #   and unauthenticated. OO + Grafana still have their own logins; the collector
+  #   ingest has none. Tear these down when the test ends.
+  # ---------------------------------------------------------------------------
+  # cloudflared-oo-quick:
+  #   image: cloudflare/cloudflared:latest
+  #   container_name: cloudflared-oo-quick
+  #   restart: unless-stopped
+  #   profiles: ["quicktunnel"]
+  #   command: tunnel --no-autoupdate --url http://openobserve:5080
+  #   deploy:
+  #     resources:
+  #       limits:
+  #         memory: 128m
+  #
+  # cloudflared-graf-quick:                 # needs the `grafana` service running too
+  #   image: cloudflare/cloudflared:latest
+  #   container_name: cloudflared-graf-quick
+  #   restart: unless-stopped
+  #   profiles: ["quicktunnel"]
+  #   command: tunnel --no-autoupdate --url http://grafana:3000
+  #   deploy:
+  #     resources:
+  #       limits:
+  #         memory: 128m
+  #
+  # cloudflared-otlp-quick:                 # OTLP/HTTP ingest (:4318) — gRPC won't work
+  #   image: cloudflare/cloudflared:latest
+  #   container_name: cloudflared-otlp-quick
+  #   restart: unless-stopped
+  #   profiles: ["quicktunnel"]
+  #   command: tunnel --no-autoupdate --url http://otel-collector:4318
+  #   deploy:
+  #     resources:
+  #       limits:
+  #         memory: 128m
+
 volumes:
   oo-data:
   vm-data:

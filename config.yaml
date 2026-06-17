@@ -20,6 +20,8 @@ receivers:
 
   # Cross-monitoring: scrape each backend's self-metrics endpoint.
   # These are the operational metrics (ingest rate, disk, errors) you'll watch.
+  # To DISABLE cross-monitoring, drop `prometheus/self` from the metrics pipeline
+  # receivers (see the toggle note on that pipeline below).
   prometheus/self:
     config:
       scrape_configs:
@@ -121,15 +123,17 @@ exporters:
   prometheusremotewrite/victoriametrics:
     endpoint: http://victoriametrics:8428/api/v1/write
 
-  # --- Trace A/B targets. Uncomment BOTH (and the 3-way pipeline below) when
-  # running `--profile traces`, which starts VictoriaTraces + Tempo. Left commented
-  # so the default `up` doesn't spam connection errors for absent containers.
-  # otlphttp/victoriatraces:
-  #   traces_endpoint: http://victoriatraces:10428/insert/opentelemetry/v1/traces
-  # otlp/tempo:                      # native OTLP/gRPC; Tempo's distributor listens on :4317
-  #   endpoint: tempo:4317
-  #   tls:
-  #     insecure: true               # plaintext in-cluster (schemeless endpoint)
+  # --- Trace A/B targets — ENABLED for the all-profiles run. `--profile "*"` (and
+  # `--profile traces`) start VictoriaTraces + Tempo, and the traces pipeline below
+  # fans every span to all three. ⚠️ If you ever run WITHOUT the traces profile,
+  # RE-COMMENT these two exporters and revert the pipeline to the OO-only line, or
+  # the collector will spam connection errors for the absent containers.
+  otlphttp/victoriatraces:
+    traces_endpoint: http://victoriatraces:10428/insert/opentelemetry/v1/traces
+  otlp/tempo:                      # native OTLP/gRPC; Tempo's distributor listens on :4317
+    endpoint: tempo:4317
+    tls:
+      insecure: true               # plaintext in-cluster (schemeless endpoint)
 
   # Debug: print to collector logs so you can confirm data is flowing.
   debug:
@@ -154,16 +158,20 @@ service:
       exporters: [otlphttp/openobserve, otlphttp/victorialogs, debug]
 
     # Your tools' metrics + all self/cross-monitoring metrics -> both metric backends.
+    # CROSS-MONITORING TOGGLE: `prometheus/self` below is what scrapes the backends'
+    # own /metrics and mixes them into your data. To turn cross-monitoring OFF, set
+    # the receivers line to just `[otlp]`. There is no env-var switch (the collector
+    # can't conditionally include a receiver) — this one-line edit IS the switch.
     metrics:
-      receivers: [otlp, prometheus/self]
+      receivers: [otlp, prometheus/self]   # cross-monitoring ON — set to [otlp] to turn OFF
       processors: [memory_limiter, batch]
       exporters: [otlphttp/openobserve, prometheusremotewrite/victoriametrics]
 
-    # Traces -> OpenObserve by default. For the 3-way A/B, uncomment the two
-    # exporters above and swap the exporters line for the 3-way one below.
+    # Traces -> all three backends (OO + VictoriaTraces + Tempo) for the A/B.
     traces:
       receivers: [otlp]
       processors: [memory_limiter, batch]
-      exporters: [otlphttp/openobserve]
-      # 3-way fan-out (with `--profile traces`):
-      # exporters: [otlphttp/openobserve, otlphttp/victoriatraces, otlp/tempo]
+      exporters: [otlphttp/openobserve, otlphttp/victoriatraces, otlp/tempo]
+      # Core-only fallback — revert to this (and re-comment the two trace exporters
+      # above) if you run WITHOUT the traces profile:
+      # exporters: [otlphttp/openobserve]
